@@ -3,9 +3,17 @@ import time
 from datetime import datetime, timedelta
 from pykrx import stock
 
-# 분석 기간 설정 (최근 2년)
-end_date = datetime.now().strftime("%Y%m%d")
-start_date = (datetime.now() - timedelta(days=730)).strftime("%Y%m%d")
+# 최근 영업일 자동 찾기 (주말/공휴일 멈춤 방지)
+def get_last_business_day():
+    for i in range(10):
+        day = (datetime.now() - timedelta(days=i)).strftime("%Y%m%d")
+        df = stock.get_market_ohlcv(day, market="KOSPI")
+        if not df.empty and df['거래대금'].sum() > 0:
+            return day
+    return datetime.now().strftime("%Y%m%d")
+
+end_date = get_last_business_day()
+start_date = (datetime.strptime(end_date, "%Y%m%d") - timedelta(days=365)).strftime("%Y%m%d")
 
 def analyze_stock_pattern(ticker, name):
     try:
@@ -13,7 +21,6 @@ def analyze_stock_pattern(ticker, name):
         if len(df_price) < 60:
             return None
 
-        # 외국인·기관 순매수 데이터 결합
         df_inv = stock.get_market_trading_value_by_date(start_date, end_date, ticker)
         df = df_price.join(df_inv[['외국인합계', '기관합계']], how='inner')
 
@@ -21,7 +28,6 @@ def analyze_stock_pattern(ticker, name):
         df['MA20'] = df['종가'].rolling(window=20).mean()
         df['Next_High_Pct'] = (df['고가'].shift(-1) - df['종가']) / df['종가'] * 100
 
-        # 예시 조건: 20일선 위 정배열 + 5일선 눌림목 + 외인/기관 순매수
         cond_pullback = (
             (df['종가'] > df['MA20']) &
             (df['저가'] <= df['MA5'] * 1.01) &
@@ -32,7 +38,7 @@ def analyze_stock_pattern(ticker, name):
         matched = df[cond_pullback].dropna(subset=['Next_High_Pct'])
         total_cnt = len(matched)
 
-        if total_cnt < 5:
+        if total_cnt < 3:
             return None
 
         win_cnt = len(matched[matched['Next_High_Pct'] >= 1.5])
@@ -50,8 +56,10 @@ def analyze_stock_pattern(ticker, name):
         return None
 
 def main():
+    print(f"기준 영업일: {end_date}")
     df_today = stock.get_market_ohlcv(end_date, market="ALL")
-    top_tickers = df_today.sort_values(by="거래대금", ascending=False).head(300).index.tolist()
+    # 거래대금 상위 150개 주요 종목 대상 (속도 최적화)
+    top_tickers = df_today.sort_values(by="거래대금", ascending=False).head(150).index.tolist()
 
     winrate_db = {}
     for ticker in top_tickers:
@@ -59,9 +67,8 @@ def main():
         res = analyze_stock_pattern(ticker, name)
         if res:
             winrate_db[ticker] = res
-        time.sleep(0.2)
+        time.sleep(0.1)
 
-    # 결과를 JSON 파일로 저장
     with open("winrate_db.json", "w", encoding="utf-8") as f:
         json.dump(winrate_db, f, ensure_ascii=False, indent=2)
 
